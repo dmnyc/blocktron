@@ -14,6 +14,7 @@ import math
 import displayio
 from array import array
 from adafruit_bitmap_font import bitmap_font
+from adafruit_display_text import bitmap_label as display_label
 from adafruit_matrixportal.matrixportal import MatrixPortal
 import storage
 
@@ -78,7 +79,7 @@ DASHBOARD_TEXT_COLORS = (
 
 # ------------------------- Auto Night Dimming ---------------------------------
 # Optional schedule to automatically lower LED brightness overnight.
-NIGHT_DIM_ENABLED = False       # Set True (or enable via cloud settings) to activate
+NIGHT_DIM_ENABLED = True        # Optional overnight brightness schedule (23:00-07:00)
 NIGHT_DIM_START_HOUR = 23       # Local hour (0-23) when night dimming begins
 NIGHT_DIM_END_HOUR = 7          # Local hour (0-23) when normal brightness resumes
 NIGHT_DIM_LEVEL = 2             # Brightness level (1..10) during night hours
@@ -101,6 +102,19 @@ DIFFICULTY_SHOW_FOR = 20        # Seconds the difficulty gauge stays on screen
 DIFFICULTY_REFRESH_INTERVAL = 900  # Seconds between mempool.space difficulty fetches
 DIFFICULTY_API_URL = "https://mempool.space/api/v1/difficulty-adjustment"
 
+ATH_ENABLED = True
+ATH_SHOW_FOR = 15               # Seconds the ALL TIME HIGH banner stays on screen
+ATH_REFRESH_INTERVAL = 21600    # Refresh baseline ATH every 6 hours
+ATH_FLOOR_USD = 126080          # Known historical USD ATH floor (prevents false triggers)
+ATH_CELEBRATE_DURATION = 86400  # Keep ATH slot in rotation for 24h after a new record
+ATH_RETRIGGER_COOLDOWN = 900    # Min seconds between immediate breakout interrupts
+ATH_RETRIGGER_MIN_STEP_PCT = 0.5  # Or re-interrupt early if price jumps >= +0.5%
+ATH_PREVIEW_PRICE = None        # Optional USD integer override to preview, e.g. 127450
+ATH_COINGECKO_API_URL = (
+    "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=bitcoin"
+)
+ATH_COINPAPRIKA_API_URL = "https://api.coinpaprika.com/v1/tickers/btc-bitcoin"
+
 STATS_PROGRESS_BAR_TICKS = False  # Set True to show 25%/50%/75% tick marks inside progress bars
 
 STATS_COLORS = (
@@ -119,6 +133,165 @@ STATS_RED = 4
 STATS_AMBER = 5
 STATS_CYAN = 6
 STATS_DIM = 7
+
+# ------------------------- Hybrid Transit + BTC Mode --------------------------
+# Rotates BTC dashboard -> 24h chart -> Fear & Greed -> network stats -> transit.
+HYBRID_TRANSIT_ENABLED = True
+HYBRID_DASHBOARD_DURATION = 25   # Seconds on BTC dashboard per cycle
+HYBRID_CHART_DURATION = 15       # Seconds on 24h BTC chart per cycle
+HYBRID_DISABLE_TICKER = True     # Keep scrolling ticker off in hybrid mode
+HYBRID_TIMEZONE_UTC_OFFSET = None  # Optional local UTC offset override (None uses cloud setting)
+AUTO_US_DST = False              # Set True to apply US DST (+1h) automatically
+
+TRANSIT_API_URL = os.getenv("TRANSIT_API_URL", "")
+TRANSIT_REFRESH_INTERVAL = 30    # Seconds between transit arrival fetches
+TRANSIT_LINE_CYCLE = 10.0        # Seconds per active transit line
+_transit_lines_str = os.getenv("TRANSIT_LINES", "")
+TRANSIT_LINES = (
+    [s.strip() for s in _transit_lines_str.split(",") if s.strip()]
+    if _transit_lines_str
+    else []
+)
+_transit_line_types = {}  # Populated from transit feed "type" field
+
+SUBWAY_COLORS = {
+    "1": 0xEE352E, "2": 0xEE352E, "3": 0xEE352E,  # Red
+    "4": 0x00933C, "5": 0x00933C, "6": 0x00933C,  # Green
+    "7": 0xB933AD,  # Purple
+    "A": 0x0039A6, "C": 0x0039A6, "E": 0x0039A6,  # Blue
+    "B": 0xFF6319, "D": 0xFF6319, "F": 0xFF6319, "M": 0xFF6319,  # Orange
+    "G": 0x6CBE45,  # Light Green
+    "J": 0x996633, "Z": 0x996633,  # Brown
+    "L": 0xA7A9AC,  # Gray
+    "N": 0xFCCC0A, "Q": 0xFCCC0A, "R": 0xFCCC0A, "W": 0xFCCC0A,  # Yellow
+    "S": 0x808183,  # Shuttle Gray
+}
+BUS_COLOR = 0x0039A6  # Bus badge blue
+TRANSIT_OUTLINE_SHAPES = False  # False: solid filled badges (default); True: 2px stroke rings
+SUBWAY_CIRCLE_FILLED_X = 3
+SUBWAY_CIRCLE_FILLED_Y = 7
+SUBWAY_CIRCLE_OUTLINE_X = 2
+SUBWAY_CIRCLE_OUTLINE_Y = 6
+SUBWAY_CIRCLE_FILLED_BMP = (
+    "000000111111111000000",
+    "000011111111111110000",
+    "000111111111111111000",
+    "001111111111111111100",
+    "001111111111111111100",
+    "011111111111111111110",
+    "011111111111111111110",
+    "011111111111111111110",
+    "011111111111111111110",
+    "011111111111111111110",
+    "011111111111111111110",
+    "011111111111111111110",
+    "011111111111111111110",
+    "011111111111111111110",
+    "001111111111111111100",
+    "001111111111111111100",
+    "000111111111111111000",
+    "000011111111111110000",
+    "000000111111111000000",
+)
+BUS_SQUARE_FILLED_BMP = (
+    "111111111111111111110",
+    "111111111111111111110",
+    "111111111111111111110",
+    "111111111111111111110",
+    "111111111111111111110",
+    "111111111111111111110",
+    "111111111111111111110",
+    "111111111111111111110",
+    "111111111111111111110",
+    "111111111111111111110",
+    "111111111111111111110",
+    "111111111111111111110",
+    "111111111111111111110",
+    "111111111111111111110",
+    "111111111111111111110",
+    "111111111111111111110",
+    "111111111111111111110",
+    "111111111111111111110",
+    "111111111111111111110",
+)
+SUBWAY_CIRCLE_OUTLINE_BMP = (
+    "00000011111111111000000",
+    "00001111111111111110000",
+    "00011111000000011111000",
+    "00111100000000000111100",
+    "00111000000000000011100",
+    "01110000000000000001110",
+    "01110000000000000001110",
+    "01100000000000000000110",
+    "01100000000000000000110",
+    "01100000000000000000110",
+    "01100000000000000000110",
+    "01100000000000000000110",
+    "01100000000000000000110",
+    "01100000000000000000110",
+    "01110000000000000001110",
+    "01110000000000000001110",
+    "00111000000000000011100",
+    "00111100000000000111100",
+    "00011111000000011111000",
+    "00001111111111111110000",
+    "00000011111111111000000",
+)
+BUS_SQUARE_OUTLINE_BMP = (
+    "11111111111111111111110",
+    "11111111111111111111110",
+    "11000000000000000000110",
+    "11000000000000000000110",
+    "11000000000000000000110",
+    "11000000000000000000110",
+    "11000000000000000000110",
+    "11000000000000000000110",
+    "11000000000000000000110",
+    "11000000000000000000110",
+    "11000000000000000000110",
+    "11000000000000000000110",
+    "11000000000000000000110",
+    "11000000000000000000110",
+    "11000000000000000000110",
+    "11000000000000000000110",
+    "11000000000000000000110",
+    "11000000000000000000110",
+    "11000000000000000000110",
+    "11111111111111111111110",
+    "11111111111111111111110",
+)
+SUBWAY_CIRCLE_X = (
+    SUBWAY_CIRCLE_OUTLINE_X if TRANSIT_OUTLINE_SHAPES else SUBWAY_CIRCLE_FILLED_X
+)
+SUBWAY_CIRCLE_Y = (
+    SUBWAY_CIRCLE_OUTLINE_Y if TRANSIT_OUTLINE_SHAPES else SUBWAY_CIRCLE_FILLED_Y
+)
+SUBWAY_CIRCLE_BMP = (
+    SUBWAY_CIRCLE_OUTLINE_BMP if TRANSIT_OUTLINE_SHAPES else SUBWAY_CIRCLE_FILLED_BMP
+)
+BUS_SQUARE_BMP = (
+    BUS_SQUARE_OUTLINE_BMP if TRANSIT_OUTLINE_SHAPES else BUS_SQUARE_FILLED_BMP
+)
+SUBWAY_LABEL_FONT = "/fonts/Arial-Bold-12.bdf"
+SUBWAY_TIME_X = 28
+SUBWAY_TIME_Y = 15
+SUBWAY_LABEL_OFFSETS = {
+    "A": (8, 2), "B": (8, 2), "C": (8, 2), "D": (8, 2),
+    "E": (8, 2), "F": (8, 2), "G": (8, 2), "J": (8, 2),
+    "L": (8, 2), "M": (8, 2), "N": (8, 2), "Q": (8, 2),
+    "R": (8, 2), "S": (8, 2), "W": (8, 2), "Z": (8, 2),
+    "1": (9, 2), "2": (9, 2), "3": (9, 3), "4": (9, 2),
+    "5": (9, 2), "6": (9, 2), "7": (9, 2),
+}
+BUS_NUMBER_LENGTH_OFFSETS = {
+    1: (9, 2),
+    2: (4, 2),
+}
+BUS_NUMBER_OFFSETS = {}  # Optional per-route (x, y) overrides
+TRANSIT_CLOCK_UPDATE_INTERVAL = 5
+TRANSIT_CLOCK_COLOR = 0x6A0DAD
+TRANSIT_CLOCK_X = 44
+TRANSIT_CLOCK_Y = 2
 
 # ------------------------- Bitcoin History ("On This Day") --------------------
 # On matching historic Bitcoin dates, announces the milestone once per cycle for
@@ -425,16 +598,21 @@ BTC_HISTORY_EVENTS = {
 # automatic fallback to Alternative.me ("alternative").
 FEAR_GREED_ENABLED = True
 FEAR_GREED_PHOTO_MODE = False
-FEAR_GREED_SHOW_EVERY = 180  # Seconds from one gauge appearance to the next
-FEAR_GREED_SHOW_FOR = 20  # Seconds the gauge stays on screen each time
-FEAR_GREED_REFRESH_INTERVAL = 900  # Refresh every 15 min (CMC updates intraday)
-FEAR_GREED_SOURCE = "cmc"  # Primary feed: "cmc" (CoinMarketCap) or "alternative"
+FEAR_GREED_SHOW_EVERY = 180  # Nominal full cycle when HYBRID_TRANSIT_ENABLED is False
+FEAR_GREED_SHOW_FOR = 10  # Seconds the gauge stays on screen each time
+FEAR_GREED_REFRESH_INTERVAL = 900  # Refresh every 15 min for intraday FGI feeds
+FEAR_GREED_CUSTOM_API_URL = (os.getenv("FEAR_GREED_API_URL") or "").strip()
+FEAR_GREED_SOURCE = (
+    "alternative" if FEAR_GREED_CUSTOM_API_URL else "cmc"
+)  # Primary feed: custom endpoint when FEAR_GREED_API_URL is set, else direct CMC
 FEAR_GREED_FALLBACK_ENABLED = True  # Try secondary feed if primary fails
 FEAR_GREED_CMC_API_URL = (
     "https://api.coinmarketcap.com/data-api/v3/fear-greed/chart"
 )
 FEAR_GREED_CMC_WINDOW_SECONDS = 172800  # 48h query window for CMC chart endpoint
-FEAR_GREED_API_URL = "https://api.alternative.me/fng/?limit=1"
+FEAR_GREED_API_URL = (
+    FEAR_GREED_CUSTOM_API_URL or "https://api.alternative.me/fng/?limit=1"
+)
 FEAR_GREED_FONT = "/fonts/4x6-lean.bdf"
 # (upper bound of band, label, LED color) for each classification band
 FEAR_GREED_ZONES = (
@@ -465,6 +643,7 @@ PRICE_CHART_PHOTO_PRICES = (
 
 api_failure_count = 0  # Track failure counts for market data API
 ticker_failure_count = 0  # Track failure counts for ticker API
+transit_failure_count = 0  # Track nonfatal transit feed failures
 
 last_data_fetch = time.monotonic()
 last_ticker_update = time.monotonic()
@@ -472,6 +651,9 @@ last_gc_check = time.monotonic()
 last_settings_fetch = time.monotonic()
 last_time_update = time.monotonic()
 last_ota_check = time.monotonic()
+last_transit_fetch = None
+last_line_cycle = time.monotonic()
+last_transit_clock_update = 0
 last_night_dim_check = None
 last_mempool_fetch = None
 last_difficulty_fetch = None
@@ -487,6 +669,13 @@ last_fear_greed_fetch = None
 fear_greed_visible = False
 mempool_fees = None
 difficulty_data = None
+btc_ath_usd = ATH_FLOOR_USD
+last_ath_fetch = None
+ath_celebration_price = None
+ath_celebration_started = None
+ath_last_interrupt_price = None
+ath_last_interrupt_time = None
+ath_pending_interrupt = False
 network_stats_visible = False
 network_stats_render_key = None
 network_stats_bitmap = None
@@ -506,11 +695,30 @@ price_chart_render_key = None
 price_chart_backfill_attempted = False
 chart_visible = False
 
+transit_arrivals = []
+transit_active_lines = []
+transit_line_step = 0
+transit_visible = False
+transit_group = None
+subway_circle_ref = None
+_subway_circle_bmp = None
+_subway_circle_pal = None
+_subway_current_shape = None
+transit_bold_font = None
+transit_bold_label = None
+transit_time_label = None
+transit_clock_label = None
+transit_clock_text = None
+transit_label_anchor = None
+
 api_current_base_url = "https://api.blocktron.io/api:2Pxae5kP/live_data_new"
 api_current_ticker_url = "https://api.blocktron.io/api:2Pxae5kP/live_data_ticker_new"
 api_current_settings_url = "https://api.blocktron.io/api:2Pxae5kP/device/get_settings/"
-# Optional 24h price history backfill endpoint (can also be set via cloud settings)
-api_chart_history_url = ""
+# Optional 24h price history backfill endpoint.
+# Set CHART_HISTORY_URL in settings.toml (or chartHistoryUrl in device_keys.json)
+# to override locally, or leave unset to accept api_chart_history_url from cloud settings.
+local_chart_history_url = (os.getenv("CHART_HISTORY_URL") or "").strip()
+api_chart_history_url = local_chart_history_url
 
 # Initialize device_id and api_key with default or empty values
 device_id = "UNKNOWN_DEVICE"
@@ -526,7 +734,7 @@ conf_display_ticker_speed = 0.03
 conf_device_boot_text_top = ""
 conf_device_boot_text_bottom = "BlockTron"
 conf_display_enable_moscow_time = True
-conf_display_ticker_enabled = True
+conf_display_ticker_enabled = False if (HYBRID_TRANSIT_ENABLED and HYBRID_DISABLE_TICKER) else True
 conf_status_pixel_enabled = True
 conf_display_enable_clock = True
 conf_display_update_pixel_duration = 0.01
@@ -534,7 +742,7 @@ device_button_check_interval = 0.1
 conf_display_chart_enabled = True
 conf_display_chart_style = "line"
 conf_display_chart_fill_enabled = False
-conf_display_chart_duration = 40
+conf_display_chart_duration = HYBRID_CHART_DURATION if HYBRID_TRANSIT_ENABLED else 40
 
 # ------------------------- Hardware Setup -------------------------------------
 
@@ -564,13 +772,41 @@ def sync_time(retries=3, delay=1):
     timed_print("All NTP sync attempts failed; continuing without accurate time")
     return False
 
+def _is_us_dst(utc_struct, std_offset=0):
+    """Check if a UTC time falls within US DST (second Sun Mar 2:00 - first Sun Nov 2:00)."""
+    year = utc_struct.tm_year
+    mar1_wday = time.localtime(time.mktime((year, 3, 1, 0, 0, 0, 0, -1, -1))).tm_wday
+    first_sun_mar = 1 + (6 - mar1_wday) % 7
+    second_sun_mar = first_sun_mar + 7
+    dst_start_utc = (
+        time.mktime((year, 3, second_sun_mar, 2, 0, 0, 0, -1, -1)) - std_offset * 3600
+    )
+
+    nov1_wday = time.localtime(time.mktime((year, 11, 1, 0, 0, 0, 0, -1, -1))).tm_wday
+    first_sun_nov = 1 + (6 - nov1_wday) % 7
+    dst_end_utc = (
+        time.mktime((year, 11, first_sun_nov, 1, 0, 0, 0, -1, -1)) - std_offset * 3600
+    )
+
+    utc_seconds = time.mktime(utc_struct)
+    return dst_start_utc <= utc_seconds < dst_end_utc
+
+
 def get_local_time_struct():
     utc_now = time.localtime()
     # Convert struct_time to "seconds since epoch"
     utc_seconds = time.mktime(utc_now)
-    # Apply UTC offset (in hours)
-    local_seconds = utc_seconds + (conf_device_timezone_utc_offset * 3600)
-    return time.localtime(local_seconds)
+    # Apply UTC offset (in hours) with optional US DST adjustment
+    offset = conf_device_timezone_utc_offset
+    if AUTO_US_DST and _is_us_dst(utc_now, offset):
+        offset += 1
+    local_seconds = utc_seconds + (offset * 3600)
+    if local_seconds < 0:
+        return utc_now
+    try:
+        return time.localtime(local_seconds)
+    except (OverflowError, ValueError):
+        return utc_now
 
 def timed_print(*args, **kwargs):
     if not DEVICE_LOGGING_ENABLED:
@@ -592,11 +828,19 @@ sync_time()
 # ------------------------- Import Cloud Settings -----------------------------------
 def load_device_keys():
     global device_id, device_api_key, settings_url
+    global local_chart_history_url, api_chart_history_url
     try:
         with open(DEVICE_KEYS_FILE, "r") as f:
             data = json.load(f)
             device_id = data.get("deviceId", device_id)
             device_api_key = data.get("apiKey", device_api_key)
+            if not local_chart_history_url:
+                key_chart_url = data.get(
+                    "chartHistoryUrl", data.get("api_chart_history_url", "")
+                )
+                if isinstance(key_chart_url, str) and key_chart_url.strip():
+                    local_chart_history_url = key_chart_url.strip()
+                    api_chart_history_url = local_chart_history_url
             timed_print(f"Loaded device_id: {device_id}")
             timed_print(f"Loaded device_api_key: {device_api_key}")
     except Exception as e:
@@ -642,6 +886,8 @@ def fetch_cloud_settings():
             conf_device_timezone_utc_offset = settings_json.get(
                 "conf_device_timezone_utc_offset", conf_device_timezone_utc_offset
             )
+            if HYBRID_TRANSIT_ENABLED and HYBRID_TIMEZONE_UTC_OFFSET is not None:
+                conf_device_timezone_utc_offset = HYBRID_TIMEZONE_UTC_OFFSET
             conf_api_btc_price_refresh_interval = settings_json.get(
                 "conf_api_btc_price_refresh_interval",
                 conf_api_btc_price_refresh_interval,
@@ -674,6 +920,8 @@ def fetch_cloud_settings():
             conf_display_ticker_enabled = settings_json.get(
                 "conf_display_ticker_enabled", conf_display_ticker_enabled
             )
+            if HYBRID_TRANSIT_ENABLED and HYBRID_DISABLE_TICKER:
+                conf_display_ticker_enabled = False
             conf_display_enable_clock = settings_json.get(
                 "conf_display_enable_clock", conf_display_enable_clock
             )
@@ -702,10 +950,14 @@ def fetch_cloud_settings():
             conf_display_chart_duration = settings_json.get(
                 "conf_display_chart_duration", conf_display_chart_duration
             )
+            if HYBRID_TRANSIT_ENABLED:
+                conf_display_chart_duration = HYBRID_CHART_DURATION
             chart_history_url = settings_json.get(
                 "api_chart_history_url", api_chart_history_url
             )
-            if isinstance(chart_history_url, str):
+            if local_chart_history_url:
+                api_chart_history_url = local_chart_history_url
+            elif isinstance(chart_history_url, str):
                 api_chart_history_url = chart_history_url.strip()
             night_dim_enabled = settings_json.get(
                 "conf_display_night_dim_enabled", NIGHT_DIM_ENABLED
@@ -939,9 +1191,11 @@ def setup_network_stats_display():
 
 
 chart_loading_font = bitmap_font.load_font(FEAR_GREED_FONT)
-chart_loading_font.load_glyphs("0123456789 +-.,/%~ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+chart_loading_font.load_glyphs("0123456789: +-.,/%~ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 chart_header_font = bitmap_font.load_font("/fonts/5x8-lean.bdf")
-chart_header_font.load_glyphs("0123456789+-.%K,")
+chart_header_font.load_glyphs("0123456789+-.%KM,m")
+ath_price_font = bitmap_font.load_font("/fonts/Arial-Bold-12.bdf")
+ath_price_font.load_glyphs("0123456789.M")
 price_chart_bitmap = displayio.Bitmap(64, 32, 9)
 price_chart_palette = displayio.Palette(9)
 _update_price_chart_palette(active_dim_level)
@@ -951,11 +1205,108 @@ price_chart_grid = displayio.TileGrid(
 price_chart_grid.hidden = True
 matrixportal.display.root_group.append(price_chart_grid)
 
+
+def _set_transit_label(lbl, text, x, y):
+    lbl.text = text
+    if transit_label_anchor is not None:
+        lbl.anchored_position = (x, y)
+    else:
+        lbl.x = x
+        lbl.y = y
+
+
+def setup_transit_display():
+    """Create a dedicated hidden displayio.Group for transit arrivals."""
+    global transit_group, subway_circle_ref, _subway_circle_bmp
+    global _subway_circle_pal, _subway_current_shape
+    global transit_bold_font, transit_bold_label, transit_time_label
+    global transit_clock_label, transit_label_anchor
+
+    try:
+        text_entry = matrixportal._text[PRICE_TEXT_INDEX]
+        transit_label_anchor = text_entry.get("anchor_point")
+        if transit_label_anchor is None and text_entry.get("label") is not None:
+            transit_label_anchor = getattr(text_entry["label"], "anchor_point", None)
+    except (AttributeError, IndexError, KeyError):
+        transit_label_anchor = None
+
+    init_bmp = (
+        SUBWAY_CIRCLE_OUTLINE_BMP
+        if TRANSIT_OUTLINE_SHAPES
+        else SUBWAY_CIRCLE_FILLED_BMP
+    )
+    origin_x = (
+        SUBWAY_CIRCLE_OUTLINE_X if TRANSIT_OUTLINE_SHAPES else SUBWAY_CIRCLE_FILLED_X
+    )
+    origin_y = (
+        SUBWAY_CIRCLE_OUTLINE_Y if TRANSIT_OUTLINE_SHAPES else SUBWAY_CIRCLE_FILLED_Y
+    )
+    height = len(init_bmp)
+    width = len(init_bmp[0])
+    _subway_circle_bmp = displayio.Bitmap(width, height, 2)
+    _subway_circle_pal = displayio.Palette(2)
+    _subway_circle_pal.make_transparent(0)
+    _subway_circle_pal[1] = dim_color(0xFFFFFF, active_dim_level)
+    for row in range(height):
+        row_bits = init_bmp[row]
+        for col in range(width):
+            _subway_circle_bmp[col, row] = 1 if row_bits[col] == "1" else 0
+    _subway_current_shape = "circle"
+    subway_circle_ref = displayio.TileGrid(
+        _subway_circle_bmp,
+        pixel_shader=_subway_circle_pal,
+        x=origin_x,
+        y=origin_y,
+    )
+
+    transit_bold_font = bitmap_font.load_font(SUBWAY_LABEL_FONT)
+    transit_bold_font.load_glyphs("0123456789ABCDEFGJLMNQRSWZ")
+
+    white = dim_color(0xFFFFFF, active_dim_level)
+    clock_color = dim_color(TRANSIT_CLOCK_COLOR, active_dim_level)
+    label_kwargs = {}
+    if transit_label_anchor is not None:
+        label_kwargs["anchor_point"] = transit_label_anchor
+
+    transit_bold_label = display_label.Label(
+        transit_bold_font, text="", color=white, **label_kwargs
+    )
+    _set_transit_label(transit_bold_label, "", 8, 2)
+
+    transit_time_label = display_label.Label(
+        chart_header_font, text="", color=white, **label_kwargs
+    )
+    _set_transit_label(transit_time_label, "", SUBWAY_TIME_X, SUBWAY_TIME_Y)
+
+    transit_clock_label = display_label.Label(
+        chart_loading_font, text="", color=clock_color, **label_kwargs
+    )
+    _set_transit_label(transit_clock_label, "", TRANSIT_CLOCK_X, TRANSIT_CLOCK_Y)
+
+    transit_group = displayio.Group()
+    transit_group.append(subway_circle_ref)
+    transit_group.append(transit_bold_label)
+    transit_group.append(transit_time_label)
+    transit_group.append(transit_clock_label)
+    transit_group.hidden = True
+    matrixportal.display.root_group.append(transit_group)
+    gc.collect()
+
+
 if FEAR_GREED_ENABLED:
     setup_fear_greed_gauge()
 
-if HALVING_ENABLED or MEMPOOL_ENABLED or DIFFICULTY_ENABLED:
+if (
+    HALVING_ENABLED
+    or MEMPOOL_ENABLED
+    or DIFFICULTY_ENABLED
+    or BTC_HISTORY_ENABLED
+    or ATH_ENABLED
+):
     setup_network_stats_display()
+
+if HYBRID_TRANSIT_ENABLED and TRANSIT_API_URL and TRANSIT_LINES:
+    setup_transit_display()
 
 # -----------------------------------------------------------------------------
 #                              HELPER FUNCTIONS
@@ -1804,6 +2155,200 @@ def update_fear_greed(current_time):
                     render_fear_greed_gauge()
 
 
+def _is_bus_line(line_name):
+    """Check if a line is a bus route based on API response type data."""
+    return _transit_line_types.get(line_name) == "bus"
+
+
+def _get_shape_bitmap(line_name):
+    """Return the active badge bitmap (filled by default, outline when enabled)."""
+    if _is_bus_line(line_name):
+        return BUS_SQUARE_OUTLINE_BMP if TRANSIT_OUTLINE_SHAPES else BUS_SQUARE_FILLED_BMP
+    return (
+        SUBWAY_CIRCLE_OUTLINE_BMP
+        if TRANSIT_OUTLINE_SHAPES
+        else SUBWAY_CIRCLE_FILLED_BMP
+    )
+
+
+def _get_shape_type(line_name):
+    """Return 'square' for bus, 'circle' for subway."""
+    return "square" if _is_bus_line(line_name) else "circle"
+
+
+def _get_shape_color(line_name):
+    """Return the dimmed badge color for a subway or bus line."""
+    if _is_bus_line(line_name):
+        return dim_color(BUS_COLOR, active_dim_level)
+    return dim_color(SUBWAY_COLORS.get(line_name, 0xFFFFFF), active_dim_level)
+
+
+def _transit_line_has_data(line_name):
+    """Check if a line has any arrival data."""
+    for entry in transit_arrivals:
+        if entry["line"] == line_name and len(entry.get("mins", [])) > 0:
+            return True
+    return False
+
+
+def _active_transit_lines():
+    """Return configured lines that currently have arrival data."""
+    return [line for line in TRANSIT_LINES if _transit_line_has_data(line)]
+
+
+def fetch_transit_arrivals():
+    """Fetch arrivals while preserving cached data when the feed is unavailable."""
+    global transit_arrivals, transit_failure_count, _transit_line_types
+
+    if not TRANSIT_API_URL or not TRANSIT_LINES:
+        return False
+
+    response = None
+    try:
+        response = matrixportal.network.requests.get(TRANSIT_API_URL, timeout=10)
+        if response.status_code != 200:
+            transit_failure_count += 1
+            timed_print(
+                "Transit API err:",
+                response.status_code,
+                "keeping cached arrivals; failures:",
+                transit_failure_count,
+            )
+            return False
+
+        data = response.json()
+        if not isinstance(data, dict):
+            raise ValueError("Transit response is not a JSON object")
+
+        arrivals = data.get("arrivals")
+        if not isinstance(arrivals, list):
+            raise ValueError("Transit response is missing an arrivals list")
+
+        for entry in arrivals:
+            if not isinstance(entry, dict):
+                raise ValueError("Transit response contains an invalid arrival")
+            if not isinstance(entry.get("line"), str):
+                raise ValueError("Transit response contains an invalid line")
+            if not isinstance(entry.get("mins"), list):
+                raise ValueError("Transit response contains invalid arrival times")
+
+        transit_arrivals = arrivals
+        for entry in arrivals:
+            line = entry.get("line", "")
+            ltype = entry.get("type", "subway")
+            if line:
+                _transit_line_types[line] = ltype
+        transit_failure_count = 0
+        timed_print("Transit data fetched")
+        gc.collect()
+        return True
+    except Exception as e:
+        transit_failure_count += 1
+        timed_print(
+            "Transit fetch err:",
+            e,
+            "keeping cached arrivals; failures:",
+            transit_failure_count,
+        )
+        return False
+    finally:
+        try:
+            if response is not None:
+                response.close()
+        except Exception:
+            pass
+
+
+def update_transit_clock(force=False):
+    """Update the top-right transit clock in 12-hour format."""
+    global transit_clock_text
+    if transit_clock_label is None:
+        return
+    try:
+        local_time = get_local_time_struct()
+        hour = local_time.tm_hour
+        minute = local_time.tm_min
+        if hour == 0:
+            hour = 12
+        elif hour > 12:
+            hour -= 12
+        formatted = f"{hour}:{minute:02d}"
+        if force or formatted != transit_clock_text:
+            transit_clock_text = formatted
+            _set_transit_label(
+                transit_clock_label, formatted, TRANSIT_CLOCK_X, TRANSIT_CLOCK_Y
+            )
+    except Exception as e:
+        timed_print(f"Transit clock error: {e}")
+
+
+def render_transit_line(line_name):
+    """Render a single transit line badge, arrival times, and clock."""
+    global _subway_current_shape
+    if transit_group is None:
+        return
+
+    is_bus = _is_bus_line(line_name)
+    color = _get_shape_color(line_name)
+    shape_type = _get_shape_type(line_name)
+    shape_bmp_data = _get_shape_bitmap(line_name)
+
+    if shape_type != _subway_current_shape:
+        height = len(shape_bmp_data)
+        width = len(shape_bmp_data[0])
+        for row in range(height):
+            row_bits = shape_bmp_data[row]
+            for col in range(width):
+                _subway_circle_bmp[col, row] = 1 if row_bits[col] == "1" else 0
+        _subway_current_shape = shape_type
+
+    _subway_circle_pal[1] = color
+
+    if is_bus:
+        bold_text = line_name[1:] if len(line_name) > 1 else line_name
+        lx, ly = BUS_NUMBER_OFFSETS.get(
+            line_name, BUS_NUMBER_LENGTH_OFFSETS.get(len(bold_text), (4, 2))
+        )
+    else:
+        lx, ly = SUBWAY_LABEL_OFFSETS.get(line_name, (8, 2))
+        bold_text = line_name
+    _set_transit_label(transit_bold_label, bold_text, lx, ly)
+
+    mins = []
+    for entry in transit_arrivals:
+        if entry["line"] == line_name:
+            mins = entry.get("mins", [])
+            break
+    if len(mins) >= 2:
+        time_text = f"{mins[0]},{mins[1]}m"
+    elif len(mins) == 1:
+        time_text = f"{mins[0]}m"
+    else:
+        time_text = ""
+    _set_transit_label(transit_time_label, time_text, SUBWAY_TIME_X, SUBWAY_TIME_Y)
+    update_transit_clock()
+
+
+def update_transit_arrivals(current_time):
+    """Refresh transit arrivals independently of the display rotation."""
+    global last_transit_fetch
+    if not HYBRID_TRANSIT_ENABLED or not TRANSIT_API_URL or not TRANSIT_LINES:
+        return
+    if (
+        last_transit_fetch is None
+        or current_time - last_transit_fetch >= TRANSIT_REFRESH_INTERVAL
+    ):
+        fetched = fetch_transit_arrivals()
+        last_transit_fetch = current_time
+        if (
+            fetched
+            and transit_visible
+            and transit_active_lines
+            and 0 <= transit_line_step < len(transit_active_lines)
+        ):
+            render_transit_line(transit_active_lines[transit_line_step])
+
+
 def _is_night_dim_hour(hour, start_hour, end_hour):
     """Return True when local hour falls inside [start_hour, end_hour)."""
     if start_hour == end_hour:
@@ -1825,7 +2370,7 @@ def get_target_dim_level(local_hour=None):
 
 
 def apply_dim_level(level):
-    """Re-apply brightness level to dashboard text and all bitmap palettes."""
+    """Re-apply brightness level to dashboard text, transit layers, and bitmap palettes."""
     global active_dim_level
     active_dim_level = max(1, min(int(level), 10))
     for text_index, color in DASHBOARD_TEXT_COLORS:
@@ -1846,6 +2391,23 @@ def apply_dim_level(level):
             fear_greed_palette[GAUGE_LABEL_INDEX] = dim_color(
                 FEAR_GREED_ZONES[active][2], active_dim_level
             )
+    white = dim_color(0xFFFFFF, active_dim_level)
+    if transit_bold_label is not None:
+        transit_bold_label.color = white
+    if transit_time_label is not None:
+        transit_time_label.color = white
+    if transit_clock_label is not None:
+        transit_clock_label.color = dim_color(TRANSIT_CLOCK_COLOR, active_dim_level)
+    if _subway_circle_pal is not None:
+        if (
+            transit_active_lines
+            and 0 <= transit_line_step < len(transit_active_lines)
+        ):
+            _subway_circle_pal[1] = _get_shape_color(
+                transit_active_lines[transit_line_step]
+            )
+        else:
+            _subway_circle_pal[1] = white
 
 
 def update_night_dimming(current_time, force=False):
@@ -2341,6 +2903,197 @@ def render_btc_history_screen(event):
         )
 
 
+def _parse_ath_coingecko(payload):
+    """Extract BTC USD All-Time High integer from CoinGecko markets payload."""
+    if not isinstance(payload, list) or not payload or not isinstance(payload[0], dict):
+        return None
+    raw = payload[0].get("ath")
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        value = int(round(float(raw)))
+    except (ValueError, TypeError):
+        return None
+    return value if value > 0 else None
+
+
+def _parse_ath_coinpaprika(payload):
+    """Extract BTC USD All-Time High integer from CoinPaprika ticker payload."""
+    if not isinstance(payload, dict):
+        return None
+    quotes = payload.get("quotes")
+    if not isinstance(quotes, dict):
+        return None
+    usd = quotes.get("USD")
+    if not isinstance(usd, dict):
+        return None
+    raw = usd.get("ath_price")
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        value = int(round(float(raw)))
+    except (ValueError, TypeError):
+        return None
+    return value if value > 0 else None
+
+
+def fetch_btc_ath():
+    """Fetch BTC USD All-Time High from CoinGecko with CoinPaprika fallback."""
+    for name, url, parser in (
+        ("CoinGecko", ATH_COINGECKO_API_URL, _parse_ath_coingecko),
+        ("CoinPaprika", ATH_COINPAPRIKA_API_URL, _parse_ath_coinpaprika),
+    ):
+        response = None
+        try:
+            response = matrixportal.network.requests.get(url, timeout=10)
+            if response.status_code != 200:
+                timed_print(f"ATH ({name}) bad status:", response.status_code)
+                continue
+            value = parser(response.json())
+            if value is not None:
+                return value
+            timed_print(f"ATH ({name}) invalid payload")
+        except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
+            timed_print(f"ATH ({name}) Err:", e)
+        finally:
+            if response is not None:
+                try:
+                    response.close()
+                except Exception:
+                    pass
+    return None
+
+
+def update_btc_ath(current_time):
+    """Periodically refresh the baseline BTC USD All-Time High."""
+    global btc_ath_usd, last_ath_fetch
+    if not ATH_ENABLED:
+        return
+    if (
+        last_ath_fetch is None
+        or current_time - last_ath_fetch >= ATH_REFRESH_INTERVAL
+    ):
+        fetched = fetch_btc_ath()
+        last_ath_fetch = current_time
+        if fetched is not None:
+            btc_ath_usd = max(btc_ath_usd, ATH_FLOOR_USD, fetched)
+            timed_print(f"BTC ATH baseline: {btc_ath_usd}")
+
+
+def record_btc_ath_price(btc_price, current_time):
+    """Check a live BTC price against the known ATH and trigger celebration on breakout."""
+    global btc_ath_usd, ath_celebration_price, ath_celebration_started
+    global ath_last_interrupt_price, ath_last_interrupt_time
+    global ath_pending_interrupt, network_stats_render_key
+
+    if not ATH_ENABLED or btc_price is None or isinstance(btc_price, bool):
+        return
+    try:
+        price_int = int(round(float(btc_price)))
+    except (ValueError, TypeError):
+        return
+    baseline = max(btc_ath_usd, ATH_FLOOR_USD)
+    if price_int <= baseline:
+        return
+
+    btc_ath_usd = price_int
+    ath_celebration_price = price_int
+    ath_celebration_started = current_time
+    timed_print(f"NEW ALL TIME HIGH: {price_int}")
+
+    should_interrupt = False
+    if ath_last_interrupt_time is None or ath_last_interrupt_price is None:
+        should_interrupt = True
+    elif current_time - ath_last_interrupt_time >= ATH_RETRIGGER_COOLDOWN:
+        should_interrupt = True
+    elif ath_last_interrupt_price > 0:
+        step_pct = (
+            (price_int - ath_last_interrupt_price) * 100.0 / ath_last_interrupt_price
+        )
+        if step_pct >= ATH_RETRIGGER_MIN_STEP_PCT:
+            should_interrupt = True
+
+    if should_interrupt:
+        ath_pending_interrupt = True
+        ath_last_interrupt_price = price_int
+        ath_last_interrupt_time = current_time
+
+    if display_mode == "all time high":
+        network_stats_render_key = None
+        render_network_stats("all time high")
+
+
+def _active_ath_price(current_time):
+    """Return the price to show on the ALL TIME HIGH screen, or None when inactive."""
+    if not ATH_ENABLED:
+        return None
+    if ATH_PREVIEW_PRICE is not None:
+        try:
+            preview = int(round(float(ATH_PREVIEW_PRICE)))
+            return preview if preview > 0 else None
+        except (ValueError, TypeError):
+            return None
+    if ath_celebration_price is None or ath_celebration_started is None:
+        return None
+    if current_time - ath_celebration_started < ATH_CELEBRATE_DURATION:
+        return ath_celebration_price
+    return None
+
+
+def _format_ath_price(price):
+    """Return (text, font, tight) for bold comma-less ATH display up through 8+ figures."""
+    price_int = max(0, int(round(price)))
+    raw = str(price_int)
+    font = ath_price_font if ath_price_font is not None else chart_header_font
+    airy_w, _ = _measure_bitmap_text(font, raw, tight=False)
+    if airy_w <= 60:
+        return (raw, font, False)
+    tight_w, _ = _measure_bitmap_text(font, raw, tight=True)
+    if tight_w <= 62:
+        return (raw, font, True)
+    compact = "{:.2f}M".format(price_int / 1000000.0)
+    compact_w, _ = _measure_bitmap_text(font, compact, tight=False)
+    if compact_w <= 60:
+        return (compact, font, False)
+    compact = "{:.1f}M".format(price_int / 1000000.0)
+    return (compact, font, True)
+
+
+def render_ath_screen(price):
+    """Render framed ALL TIME HIGH banner with bold comma-less price."""
+    if network_stats_bitmap is None or price is None:
+        return
+    network_stats_bitmap.fill(0)
+    for col in range(2, 62):
+        network_stats_bitmap[col, 0] = STATS_GREEN
+        network_stats_bitmap[col, 31] = STATS_GREEN
+
+    title = "ALL TIME HIGH"
+    title_w, _ = _measure_bitmap_text(chart_loading_font, title, tight=False)
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        chart_loading_font,
+        title,
+        max(1, (64 - title_w) // 2),
+        4,
+        STATS_AMBER,
+        tight=False,
+    )
+
+    price_text, font, tight = _format_ath_price(price)
+    price_w, _ = _measure_bitmap_text(font, price_text, tight=tight)
+    price_y = 14 if font is ath_price_font else 16
+    _draw_bitmap_text(
+        network_stats_bitmap,
+        font,
+        price_text,
+        max(1, (64 - price_w) // 2),
+        price_y,
+        STATS_WHITE,
+        tight=tight,
+    )
+
+
 def render_network_stats(mode):
     """Render the active network-stats screen into the shared bitmap when changed."""
     global network_stats_render_key
@@ -2353,6 +3106,9 @@ def render_network_stats(mode):
     elif mode == "btc history":
         history_event = get_today_btc_history_event()
         render_key = ("btc history", history_event)
+    elif mode == "all time high":
+        ath_price = _active_ath_price(time.monotonic())
+        render_key = ("all time high", ath_price)
     else:
         return
     if render_key == network_stats_render_key:
@@ -2365,12 +3121,15 @@ def render_network_stats(mode):
         render_difficulty_screen(difficulty_data)
     elif mode == "btc history":
         render_btc_history_screen(history_event)
+    elif mode == "all time high":
+        render_ath_screen(ath_price)
     network_stats_render_key = render_key
 
 
 def update_display_mode(current_time):
     global display_mode, display_mode_started, fear_greed_visible, chart_visible
-    global network_stats_visible
+    global network_stats_visible, ath_pending_interrupt
+    global transit_visible, transit_active_lines, transit_line_step, last_line_cycle
 
     gauge_ready = FEAR_GREED_ENABLED and fear_greed_value is not None
     chart_ready = conf_display_chart_enabled and (
@@ -2384,9 +3143,13 @@ def update_display_mode(current_time):
     )
     mempool_ready = MEMPOOL_ENABLED and mempool_fees is not None
     difficulty_ready = DIFFICULTY_ENABLED and difficulty_data is not None
+    active_lines = _active_transit_lines() if HYBRID_TRANSIT_ENABLED else []
+    transit_ready = bool(active_lines)
     history_ready = get_today_btc_history_event() is not None
+    ath_ready = _active_ath_price(current_time) is not None
 
     feature_schedule = (
+        ("all time high", ath_ready, max(int(ATH_SHOW_FOR), 1)),
         ("24h chart", chart_ready, max(int(conf_display_chart_duration), 1)),
         ("fear & greed", gauge_ready, max(int(FEAR_GREED_SHOW_FOR), 1)),
         ("halving", halving_ready, max(int(HALVING_SHOW_FOR), 1)),
@@ -2397,29 +3160,57 @@ def update_display_mode(current_time):
     total_feature_duration = sum(
         duration for _, ready, duration in feature_schedule if ready
     )
-    dashboard_duration = max(
-        int(FEAR_GREED_SHOW_EVERY) - total_feature_duration, 1
-    )
+    if HYBRID_TRANSIT_ENABLED:
+        dashboard_duration = max(int(HYBRID_DASHBOARD_DURATION), 1)
+    else:
+        dashboard_duration = max(
+            int(FEAR_GREED_SHOW_EVERY) - total_feature_duration, 1
+        )
     elapsed = current_time - display_mode_started
     next_mode = display_mode
+    transit_step_changed = False
 
     if PRICE_CHART_PHOTO_MODE and chart_ready:
         next_mode = "24h chart"
     elif FEAR_GREED_PHOTO_MODE and gauge_ready:
         next_mode = "fear & greed"
+    elif ath_pending_interrupt and ath_ready:
+        ath_pending_interrupt = False
+        next_mode = "all time high"
+        if display_mode == "all time high":
+            display_mode_started = current_time
     elif display_mode == "dashboard":
         if elapsed >= dashboard_duration:
             for mode_name, ready, _ in feature_schedule:
                 if ready:
                     next_mode = mode_name
                     break
+            else:
+                if transit_ready:
+                    next_mode = "transit"
+    elif display_mode == "transit":
+        if not transit_ready:
+            next_mode = "dashboard"
+        elif current_time - last_line_cycle >= TRANSIT_LINE_CYCLE:
+            next_step = transit_line_step + 1
+            while (
+                next_step < len(transit_active_lines)
+                and not _transit_line_has_data(transit_active_lines[next_step])
+            ):
+                next_step += 1
+            if next_step < len(transit_active_lines):
+                transit_line_step = next_step
+                last_line_cycle = current_time
+                transit_step_changed = True
+            else:
+                next_mode = "dashboard"
     else:
         current_index = None
         for idx, (mode_name, ready, duration) in enumerate(feature_schedule):
             if mode_name == display_mode:
                 current_index = idx
                 if not ready or elapsed >= duration:
-                    next_mode = "dashboard"
+                    next_mode = "transit" if transit_ready else "dashboard"
                     for next_name, next_ready, _ in feature_schedule[idx + 1 :]:
                         if next_ready:
                             next_mode = next_name
@@ -2438,25 +3229,43 @@ def update_display_mode(current_time):
             "mempool",
             "difficulty",
             "btc history",
+            "all time high",
         )
+        transit_visible = display_mode == "transit"
         if fear_greed_visible:
             render_fear_greed_gauge()
         elif chart_visible:
             render_price_chart()
         elif network_stats_visible:
             render_network_stats(display_mode)
-        timed_print("Display mode:", display_mode)
+        elif transit_visible:
+            transit_active_lines = list(active_lines)
+            transit_line_step = 0
+            last_line_cycle = current_time
+            render_transit_line(transit_active_lines[0])
+            timed_print(f"Display mode: transit ({transit_active_lines[0]})")
+            gc.collect()
+        if not transit_visible:
+            timed_print("Display mode:", display_mode)
+    elif transit_step_changed:
+        line_name = transit_active_lines[transit_line_step]
+        render_transit_line(line_name)
+        timed_print(f"Transit line: {line_name}")
+        gc.collect()
 
     if fear_greed_grid is not None:
         fear_greed_grid.hidden = not fear_greed_visible
     price_chart_grid.hidden = not chart_visible
     if network_stats_grid is not None:
         network_stats_grid.hidden = not network_stats_visible
+    if transit_group is not None:
+        transit_group.hidden = not transit_visible
     for layer in matrixportal.display.root_group:
         if (
             layer is not fear_greed_grid
             and layer is not price_chart_grid
             and layer is not network_stats_grid
+            and layer is not transit_group
         ):
             layer.hidden = display_mode != "dashboard"
 
@@ -2476,8 +3285,8 @@ def maybe_collect_garbage(current_time):
         last_gc_check = current_time
 
 
-# -------- OTA CONFIG (edit repo info only) --------
-OTA_ENABLED = True
+# -------- OTA CONFIG (disabled in hybrid mode to avoid overwriting custom firmware) --------
+OTA_ENABLED = False
 OTA_CHECK_INTERVAL = 3600  # seconds
 OTA_REPO_BASE = "https://raw.githubusercontent.com/GingerSherpa/BlockTron/main/Source/"  # <-- set
 OTA_TARGETS = {
@@ -2611,6 +3420,7 @@ def ota_download_stage_if_needed():
 # Call once early on successful startup to confirm new build, if any
 ota_mark_success()
 ota_download_stage_if_needed()
+display_mode_started = time.monotonic()
 
 # -----------------------------------------------------------------------------
 #                                   MAIN LOOP
@@ -2632,7 +3442,9 @@ while True:
             and block_height is not None
             and moscow_time is not None
         ):
-            record_chart_price(btc_price, time.monotonic())
+            now_mono = time.monotonic()
+            record_chart_price(btc_price, now_mono)
+            record_btc_ath_price(btc_price, now_mono)
             # Update display if the values have changed
             if btc_price != last_displayed_btc_price:
                 matrixportal.set_text(f"{btc_price}", PRICE_TEXT_INDEX)
@@ -2667,9 +3479,17 @@ while True:
     update_fear_greed(current_time)
     update_mempool_fees(current_time)
     update_difficulty_adjustment(current_time)
+    update_btc_ath(current_time)
+    update_transit_arrivals(current_time)
     update_night_dimming(current_time)
     current_time = time.monotonic()
     update_display_mode(current_time)
+    if (
+        transit_visible
+        and (current_time - last_transit_clock_update) >= TRANSIT_CLOCK_UPDATE_INTERVAL
+    ):
+        update_transit_clock()
+        last_transit_clock_update = current_time
     # **Conditional Display: Ticker or Time**
     if conf_display_ticker_enabled and display_mode == "dashboard":
         # Check if it's time to fetch and scroll the ticker

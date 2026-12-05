@@ -1,5 +1,6 @@
 import ast
 import json
+import time
 import unittest
 from array import array
 from pathlib import Path
@@ -10,7 +11,7 @@ from unittest.mock import Mock
 CODE_PATH = Path(__file__).resolve().parents[2] / "Source" / "code.py"
 TREE = ast.parse(CODE_PATH.read_text(), filename=str(CODE_PATH))
 FUNCTIONS = {
-    "dim_color", "_fear_greed_zone_index",
+    "dim_color", "_is_us_dst", "_fear_greed_zone_index",
     "_update_price_chart_palette", "_update_network_stats_palette",
     "_is_night_dim_hour", "get_target_dim_level", "apply_dim_level",
     "update_night_dimming",
@@ -20,6 +21,9 @@ FUNCTIONS = {
     "fetch_difficulty_adjustment", "update_difficulty_adjustment",
     "render_difficulty_screen", "get_today_btc_history_event",
     "_draw_pixel_icon", "render_btc_history_screen", "render_network_stats",
+    "_parse_ath_coingecko", "_parse_ath_coinpaprika", "fetch_btc_ath",
+    "update_btc_ath", "record_btc_ath_price", "_active_ath_price",
+    "_format_ath_price", "render_ath_screen",
     "_chart_index", "_append_chart_bucket", "_reset_chart_history",
     "record_chart_price", "_chart_x", "_chart_y", "_draw_chart_line",
     "_chart_candle", "_chart_close", "render_price_chart", "update_display_mode",
@@ -32,9 +36,14 @@ FUNCTIONS = {
     "_draw_chart_loading_notice", "_render_price_chart",
     "_parse_chart_price", "_parse_chart_bucket", "seed_chart_history",
     "fetch_chart_history", "maybe_backfill_chart_history",
+    "_set_transit_label", "_is_bus_line", "_get_shape_bitmap",
+    "_get_shape_type", "_get_shape_color", "_transit_line_has_data",
+    "_active_transit_lines", "fetch_transit_arrivals",
+    "update_transit_arrivals", "update_transit_clock", "render_transit_line",
 }
 STATE_NAMES = {
     "GLOBAL_DIM_LEVEL", "active_dim_level", "last_night_dim_check",
+    "AUTO_US_DST",
     "PRICE_TEXT_INDEX", "BLOCKHEIGHT_TEXT_INDEX", "MOSCOW_TEXT_INDEX",
     "STATUS_PIXEL_INDEX", "TICKER_TEXT_INDEX", "TIME_TEXT_INDEX",
     "PRICE_COLOR", "BLOCKHEIGHT_COLOR", "MOSCOW_COLOR",
@@ -46,14 +55,25 @@ STATE_NAMES = {
     "last_displayed_block_height",
     "mempool_fees", "last_mempool_fetch",
     "difficulty_data", "last_difficulty_fetch",
+    "btc_ath_usd", "last_ath_fetch",
+    "ath_celebration_price", "ath_celebration_started",
+    "ath_last_interrupt_price", "ath_last_interrupt_time",
+    "ath_pending_interrupt",
     "network_stats_visible", "network_stats_render_key",
     "network_stats_bitmap", "network_stats_palette", "network_stats_grid",
-    "api_chart_history_url", "device_id", "device_api_key",
+    "local_chart_history_url", "api_chart_history_url", "device_id", "device_api_key",
+    "transit_failure_count",
+    "last_transit_fetch", "last_line_cycle", "last_transit_clock_update",
+    "_transit_lines_str", "_transit_line_types", "_subway_current_shape",
+    "transit_arrivals", "subway_circle_ref",
+    "_subway_circle_bmp", "_subway_circle_pal",
 }
 
 
 class Bitmap:
-    def __init__(self):
+    def __init__(self, width=64, height=32):
+        self.width = width
+        self.height = height
         self.pixels = {}
         self.clear_count = 0
 
@@ -63,14 +83,18 @@ class Bitmap:
 
     def __setitem__(self, position, color):
         column, row = position
-        if not (0 <= column < 64 and 0 <= row < 32):
+        if not (0 <= column < self.width and 0 <= row < self.height):
             raise AssertionError(f"pixel outside display: {position}")
         self.pixels[position] = color
 
 
 def load_bdf_font(filename):
     glyphs = {}
-    for block in (CODE_PATH.parent / "fonts" / filename).read_text().split("STARTCHAR")[1:]:
+    for block in (
+        (CODE_PATH.parent / "fonts" / filename)
+        .read_text(encoding="latin-1")
+        .split("STARTCHAR")[1:]
+    ):
         lines = block.splitlines()
         codepoint = int(next(line for line in lines if line.startswith("ENCODING ")).split()[1])
         width, height, dx, dy = map(int, next(line for line in lines if line.startswith("BBX ")).split()[1:])
@@ -96,8 +120,9 @@ def firmware_namespace(mock_fear_greed_fetch=True):
             if (
                 name.startswith((
                     "PRICE_CHART_", "FEAR_GREED_", "conf_display_chart_",
+                    "HYBRID_", "SUBWAY_", "BUS_", "TRANSIT_", "transit_",
                     "NIGHT_DIM_", "HALVING_", "MEMPOOL_", "DIFFICULTY_",
-                    "STATS_", "BTC_HISTORY_",
+                    "STATS_", "BTC_HISTORY_", "ATH_",
                 ))
                 or name in STATE_NAMES
                 or name.startswith("price_chart_")
@@ -107,13 +132,21 @@ def firmware_namespace(mock_fear_greed_fetch=True):
     namespace = {
         "array": array,
         "json": json,
-        "time": SimpleNamespace(monotonic=lambda: 0, time=lambda: 1796437000),
+        "os": SimpleNamespace(getenv=lambda key, default="": default),
+        "gc": SimpleNamespace(collect=Mock(), mem_free=lambda: 100000),
+        "time": SimpleNamespace(
+            monotonic=lambda: 0,
+            time=lambda: 1796437000,
+            localtime=time.localtime,
+            mktime=time.mktime,
+        ),
     }
     exec(compile(ast.Module(body=selected, type_ignores=[]), str(CODE_PATH), "exec"), namespace)
     dashboard = SimpleNamespace(hidden=False)
     chart_grid = SimpleNamespace(hidden=True)
     gauge_grid = SimpleNamespace(hidden=True)
     stats_grid = SimpleNamespace(hidden=True)
+    transit_group = SimpleNamespace(hidden=True)
     namespace.update(
         price_chart_bitmap=Bitmap(),
         price_chart_palette=[0] * 9,
@@ -122,15 +155,27 @@ def firmware_namespace(mock_fear_greed_fetch=True):
         network_stats_palette=[0] * (len(namespace["STATS_COLORS"]) + 1),
         chart_header_font=load_bdf_font("5x8-lean.bdf"),
         chart_loading_font=load_bdf_font("4x6-lean.bdf"),
+        ath_price_font=load_bdf_font("Arial-Bold-12.bdf"),
         price_chart_grid=chart_grid,
         fear_greed_grid=gauge_grid,
         network_stats_grid=stats_grid,
+        transit_group=transit_group,
+        _subway_circle_bmp=Bitmap(
+            len(namespace["SUBWAY_CIRCLE_BMP"][0]),
+            len(namespace["SUBWAY_CIRCLE_BMP"]),
+        ),
+        _subway_circle_pal=[0, 0],
+        _subway_current_shape="circle",
+        transit_label_anchor=(0, 0),
+        transit_bold_label=SimpleNamespace(text="", anchored_position=(0, 0), x=0, y=0, color=0),
+        transit_time_label=SimpleNamespace(text="", anchored_position=(0, 0), x=0, y=0, color=0),
+        transit_clock_label=SimpleNamespace(text="", anchored_position=(0, 0), x=0, y=0, color=0),
         fear_greed_value=13,
         get_local_time_struct=Mock(
-            return_value=SimpleNamespace(tm_year=2026, tm_mon=6, tm_mday=15, tm_hour=14, tm_min=0)
+            return_value=SimpleNamespace(tm_year=2026, tm_mon=6, tm_mday=15, tm_hour=17, tm_min=5)
         ),
         matrixportal=SimpleNamespace(
-            display=SimpleNamespace(root_group=[dashboard, chart_grid, gauge_grid, stats_grid]),
+            display=SimpleNamespace(root_group=[dashboard, chart_grid, gauge_grid, stats_grid, transit_group]),
             set_text=Mock(),
             set_text_color=Mock(),
             network=SimpleNamespace(requests=SimpleNamespace(post=Mock(), get=Mock())),
@@ -544,10 +589,35 @@ class PriceHistoryTests(unittest.TestCase):
                 namespace["fetch_cloud_settings"]()
                 self.assertEqual(namespace["api_chart_history_url"], expected)
 
+    def test_local_chart_history_url_overrides_cloud_settings(self):
+        function = next(node for node in TREE.body
+                        if isinstance(node, ast.FunctionDef) and node.name == "fetch_cloud_settings")
+        compiled = compile(ast.Module(body=[function], type_ignores=[]), str(CODE_PATH), "exec")
+        namespace = firmware_namespace()
+        for statement in function.body:
+            if isinstance(statement, ast.Global):
+                for name in statement.names:
+                    namespace.setdefault(name, 1)
+        namespace["local_chart_history_url"] = "https://example.test/chart-history"
+        namespace["api_chart_history_url"] = namespace["local_chart_history_url"]
+        response = Mock(status_code=200)
+        response.json.return_value = {"api_chart_history_url": ""}
+        namespace["settings_url"] = "https://example.test/settings"
+        namespace["matrixportal"].network = SimpleNamespace(fetch=Mock(return_value=response))
+        exec(compiled, namespace)
+        namespace["fetch_cloud_settings"]()
+        self.assertEqual(
+            namespace["api_chart_history_url"],
+            "https://example.test/chart-history",
+        )
+
 
 class DisplayRotationTests(unittest.TestCase):
     def setUp(self):
         self.firmware = firmware_namespace()
+        self.firmware["HYBRID_TRANSIT_ENABLED"] = False
+        self.firmware["FEAR_GREED_SHOW_FOR"] = 20
+        self.firmware["conf_display_chart_duration"] = 40
         self.firmware["HALVING_ENABLED"] = False
         self.firmware["MEMPOOL_ENABLED"] = False
         self.firmware["DIFFICULTY_ENABLED"] = False
@@ -717,9 +787,192 @@ class DisplayRotationTests(unittest.TestCase):
         self.assertEqual(firmware["price_chart_close"][0], 52000)
 
 
+class HybridTransitTests(unittest.TestCase):
+    def setUp(self):
+        self.firmware = firmware_namespace()
+        self.firmware["record_chart_price"](54000, 0)
+        self.firmware["TRANSIT_API_URL"] = "https://example.test/transit/arrivals"
+        self.firmware["TRANSIT_LINES"] = ["1", "2", "3", "B1", "B12"]
+        self.firmware["_transit_line_types"] = {
+            "1": "subway", "2": "subway", "3": "subway",
+            "B1": "bus", "B12": "bus",
+        }
+        self.firmware["transit_arrivals"] = [
+            {"line": "1", "type": "subway", "mins": [2, 8]},
+            {"line": "3", "type": "subway", "mins": [5]},
+            {"line": "B12", "type": "bus", "mins": [1, 14]},
+        ]
+
+    def test_hybrid_full_cycle_with_network_stats_and_transit_stepping(self):
+        fw = self.firmware
+        fw["last_displayed_block_height"] = 978671
+        fw["mempool_fees"] = (4, 8, 14)
+        fw["difficulty_data"] = (64.3, 3.42, 720, 5.0)
+        self.assertTrue(fw["HYBRID_TRANSIT_ENABLED"])
+        self.assertTrue(fw["NIGHT_DIM_ENABLED"])
+        self.assertFalse(fw["AUTO_US_DST"])
+        self.assertIsNone(fw["HYBRID_TIMEZONE_UTC_OFFSET"])
+        self.assertFalse(fw["STATS_PROGRESS_BAR_TICKS"])
+        self.assertEqual(fw["HYBRID_DASHBOARD_DURATION"], 25)
+        self.assertEqual(fw["conf_display_chart_duration"], 15)
+        self.assertEqual(fw["FEAR_GREED_SHOW_FOR"], 10)
+
+        fw["update_display_mode"](24.9)
+        self.assertEqual(fw["display_mode"], "dashboard")
+        self.assertTrue(fw["transit_group"].hidden)
+
+        fw["update_display_mode"](25)
+        self.assertEqual(fw["display_mode"], "24h chart")
+
+        fw["update_display_mode"](40)
+        self.assertEqual(fw["display_mode"], "fear & greed")
+
+        fw["update_display_mode"](50)
+        self.assertEqual(fw["display_mode"], "halving")
+        self.assertFalse(fw["network_stats_grid"].hidden)
+
+        fw["update_display_mode"](75)
+        self.assertEqual(fw["display_mode"], "mempool")
+
+        fw["update_display_mode"](95)
+        self.assertEqual(fw["display_mode"], "difficulty")
+
+        # Enters transit on first active line (1), skipping 2 which has no arrivals
+        fw["update_display_mode"](115)
+        self.assertEqual(fw["display_mode"], "transit")
+        self.assertTrue(fw["network_stats_grid"].hidden)
+        self.assertFalse(fw["transit_group"].hidden)
+        self.assertTrue(fw["matrixportal"].display.root_group[0].hidden)
+        self.assertEqual(fw["transit_bold_label"].text, "1")
+        self.assertEqual(fw["transit_bold_label"].anchored_position, (9, 2))
+        self.assertEqual(fw["transit_time_label"].text, "2,8m")
+        self.assertEqual(fw["transit_clock_label"].text, "5:05")
+        self.assertFalse(fw["TRANSIT_OUTLINE_SHAPES"])
+        self.assertEqual(fw["_subway_current_shape"], "circle")
+        self.assertEqual((fw["SUBWAY_CIRCLE_X"], fw["SUBWAY_CIRCLE_Y"]), (3, 7))
+        self.assertEqual(
+            (len(fw["SUBWAY_CIRCLE_BMP"][0]), len(fw["SUBWAY_CIRCLE_BMP"])),
+            (21, 19),
+        )
+        self.assertEqual(fw["SUBWAY_CIRCLE_BMP"][9][10], "1")
+
+        # Auto night dimming also dims transit labels and badge
+        fw["apply_dim_level"](2)
+        self.assertEqual(fw["transit_bold_label"].color, fw["dim_color"](0xFFFFFF, 2))
+        self.assertEqual(fw["_subway_circle_pal"][1], fw["dim_color"](fw["SUBWAY_COLORS"]["1"], 2))
+
+        # 10s later -> 3
+        fw["update_display_mode"](125)
+        self.assertEqual(fw["display_mode"], "transit")
+        self.assertEqual(fw["transit_bold_label"].text, "3")
+        self.assertEqual(fw["transit_time_label"].text, "5m")
+
+        # 10s later -> B12 (bus square, "12" at (4, 2))
+        fw["update_display_mode"](135)
+        self.assertEqual(fw["display_mode"], "transit")
+        self.assertEqual(fw["transit_bold_label"].text, "12")
+        self.assertEqual(fw["transit_bold_label"].anchored_position, (4, 2))
+        self.assertEqual(fw["transit_time_label"].text, "1,14m")
+        self.assertEqual(fw["_subway_current_shape"], "square")
+        self.assertEqual(fw["_subway_circle_bmp"].pixels[(10, 9)], 1)
+
+        # 10s later -> returns to BTC dashboard
+        fw["update_display_mode"](145)
+        self.assertEqual(fw["display_mode"], "dashboard")
+        self.assertTrue(fw["transit_group"].hidden)
+        self.assertFalse(fw["matrixportal"].display.root_group[0].hidden)
+
+    def test_transit_outline_shapes_alternate(self):
+        fw = self.firmware
+        fw["TRANSIT_OUTLINE_SHAPES"] = True
+        self.assertEqual(
+            (fw["SUBWAY_CIRCLE_OUTLINE_X"], fw["SUBWAY_CIRCLE_OUTLINE_Y"]), (2, 6)
+        )
+        circle_bmp = fw["_get_shape_bitmap"]("1")
+        self.assertEqual((len(circle_bmp[0]), len(circle_bmp)), (23, 21))
+        fw["_subway_circle_bmp"] = Bitmap(len(circle_bmp[0]), len(circle_bmp))
+        fw["_subway_current_shape"] = None
+
+        # Subway outline ring: hollow center, lit outer border
+        fw["render_transit_line"]("1")
+        self.assertEqual(fw["_subway_current_shape"], "circle")
+        self.assertEqual(fw["_subway_circle_bmp"].pixels[(11, 10)], 0)
+        self.assertEqual(fw["_subway_circle_bmp"].pixels[(11, 0)], 1)
+
+        # Bus outline square: hollow center, lit outer border, 1-digit and 2-digit offsets
+        fw["transit_arrivals"].append({"line": "B1", "type": "bus", "mins": [3, 9]})
+        fw["render_transit_line"]("B1")
+        self.assertEqual(fw["_subway_current_shape"], "square")
+        self.assertEqual(fw["transit_bold_label"].text, "1")
+        self.assertEqual(fw["transit_bold_label"].anchored_position, (9, 2))
+        self.assertEqual(fw["_subway_circle_bmp"].pixels[(11, 10)], 0)
+        self.assertEqual(fw["_subway_circle_bmp"].pixels[(0, 0)], 1)
+
+        fw["render_transit_line"]("B12")
+        self.assertEqual(fw["transit_bold_label"].text, "12")
+        self.assertEqual(fw["transit_bold_label"].anchored_position, (4, 2))
+
+    def test_skips_transit_when_no_lines_have_data(self):
+        fw = self.firmware
+        fw["transit_arrivals"] = []
+        fw["update_display_mode"](25)
+        self.assertEqual(fw["display_mode"], "24h chart")
+        fw["update_display_mode"](40)
+        self.assertEqual(fw["display_mode"], "fear & greed")
+        fw["update_display_mode"](50)
+        self.assertEqual(fw["display_mode"], "dashboard")
+        self.assertTrue(fw["transit_group"].hidden)
+
+    def test_transit_fetch_preserves_cache_on_outage_without_reboot(self):
+        fw = self.firmware
+        cached = list(fw["transit_arrivals"])
+        fw["api_failure_count"] = 0
+
+        # HTTP 500
+        resp_500 = Mock(status_code=500)
+        fw["matrixportal"].network.requests.get.return_value = resp_500
+        self.assertFalse(fw["fetch_transit_arrivals"]())
+        self.assertEqual(fw["transit_arrivals"], cached)
+        self.assertEqual(fw["transit_failure_count"], 1)
+        self.assertEqual(fw["api_failure_count"], 0)
+        resp_500.close.assert_called_once_with()
+
+        # Malformed JSON payload
+        resp_bad = Mock(status_code=200)
+        resp_bad.json.return_value = {"arrivals": [{"line": 123, "mins": "bad"}]}
+        fw["matrixportal"].network.requests.get.return_value = resp_bad
+        self.assertFalse(fw["fetch_transit_arrivals"]())
+        self.assertEqual(fw["transit_arrivals"], cached)
+        self.assertEqual(fw["transit_failure_count"], 2)
+        self.assertEqual(fw["api_failure_count"], 0)
+
+        # Valid payload updates cache and clears transit_failure_count
+        resp_ok = Mock(status_code=200)
+        resp_ok.json.return_value = {
+            "arrivals": [{"line": "B1", "type": "bus", "mins": [3, 12]}]
+        }
+        fw["matrixportal"].network.requests.get.return_value = resp_ok
+        self.assertTrue(fw["fetch_transit_arrivals"]())
+        self.assertEqual(fw["transit_failure_count"], 0)
+        self.assertEqual(fw["_active_transit_lines"](), ["B1"])
+        self.assertTrue(fw["_is_bus_line"]("B1"))
+
+    def test_us_dst_detection(self):
+        is_dst = self.firmware["_is_us_dst"]
+        winter = time.struct_time((2026, 12, 3, 18, 0, 0, 3, 337, 0))
+        summer = time.struct_time((2026, 7, 4, 18, 0, 0, 5, 185, 0))
+        self.assertFalse(is_dst(winter, -8))
+        self.assertTrue(is_dst(summer, -8))
+        self.assertFalse(is_dst(winter, -5))
+        self.assertTrue(is_dst(summer, -5))
+
+
 class NetworkStatsAndNightDimTests(unittest.TestCase):
     def setUp(self):
         self.firmware = firmware_namespace()
+        self.firmware["HYBRID_TRANSIT_ENABLED"] = False
+        self.firmware["FEAR_GREED_SHOW_FOR"] = 20
+        self.firmware["conf_display_chart_duration"] = 40
         self.firmware["record_chart_price"](54000, 0)
         self.firmware["last_displayed_block_height"] = 978671
         self.firmware["mempool_fees"] = (4, 8, 14)
@@ -850,8 +1103,8 @@ class NetworkStatsAndNightDimTests(unittest.TestCase):
         self.assertFalse(is_night(15, 10, 15))
         self.assertFalse(is_night(12, 12, 12))
 
-        # Off by default
-        self.assertFalse(fw["NIGHT_DIM_ENABLED"])
+        # Disabled state keeps GLOBAL_DIM_LEVEL
+        fw["NIGHT_DIM_ENABLED"] = False
         self.assertEqual(fw["get_target_dim_level"](local_hour=2), fw["GLOBAL_DIM_LEVEL"])
 
         # Enable night dimming and enter night hour (02:00)
@@ -880,7 +1133,7 @@ class NetworkStatsAndNightDimTests(unittest.TestCase):
         fw["update_night_dimming"](110, force=True)
         self.assertEqual(fw["active_dim_level"], fw["GLOBAL_DIM_LEVEL"])
 
-    def test_cloud_settings_accepts_night_dim_options(self):
+    def test_cloud_settings_accepts_night_dim_and_preserves_hybrid_overrides(self):
         function = next(
             node for node in TREE.body
             if isinstance(node, ast.FunctionDef) and node.name == "fetch_cloud_settings"
@@ -894,6 +1147,9 @@ class NetworkStatsAndNightDimTests(unittest.TestCase):
         namespace["api_chart_history_url"] = ""
         response = Mock(status_code=200)
         response.json.return_value = {
+            "conf_device_timezone_utc_offset": -4,
+            "conf_display_ticker_enabled": True,
+            "conf_display_chart_duration": 40,
             "conf_display_night_dim_enabled": True,
             "conf_display_night_dim_start_hour": 22,
             "conf_display_night_dim_end_hour": 6,
@@ -903,10 +1159,17 @@ class NetworkStatsAndNightDimTests(unittest.TestCase):
         namespace["matrixportal"].network = SimpleNamespace(fetch=Mock(return_value=response))
         exec(compiled, namespace)
         namespace["fetch_cloud_settings"]()
+        self.assertEqual(namespace["conf_device_timezone_utc_offset"], -4)
+        self.assertFalse(namespace["conf_display_ticker_enabled"])
+        self.assertEqual(namespace["conf_display_chart_duration"], 15)
         self.assertTrue(namespace["NIGHT_DIM_ENABLED"])
         self.assertEqual(namespace["NIGHT_DIM_START_HOUR"], 22)
         self.assertEqual(namespace["NIGHT_DIM_END_HOUR"], 6)
         self.assertEqual(namespace["NIGHT_DIM_LEVEL"], 3)
+
+        namespace["HYBRID_TIMEZONE_UTC_OFFSET"] = -8
+        namespace["fetch_cloud_settings"]()
+        self.assertEqual(namespace["conf_device_timezone_utc_offset"], -8)
 
     def test_progress_bar_ticks_default_off_and_opt_in(self):
         fw = self.firmware
@@ -941,10 +1204,12 @@ class NetworkStatsAndNightDimTests(unittest.TestCase):
             if level > 1:
                 self.assertLess(dim_rgb, white_rgb)
 
-
 class BitcoinHistoryTests(unittest.TestCase):
     def setUp(self):
         self.firmware = firmware_namespace()
+        self.firmware["HYBRID_TRANSIT_ENABLED"] = False
+        self.firmware["FEAR_GREED_SHOW_FOR"] = 20
+        self.firmware["conf_display_chart_duration"] = 40
         self.firmware["record_chart_price"](65000, 0)
         self.firmware["last_displayed_block_height"] = 940000
         self.firmware["mempool_fees"] = (4, 8, 15)
@@ -1068,7 +1333,6 @@ class BitcoinHistoryTests(unittest.TestCase):
         namespace["fetch_cloud_settings"]()
         self.assertFalse(namespace["BTC_HISTORY_ENABLED"])
 
-
 class FearGreedFeedTests(unittest.TestCase):
     def setUp(self):
         self.firmware = firmware_namespace(mock_fear_greed_fetch=False)
@@ -1178,6 +1442,83 @@ class FearGreedFeedTests(unittest.TestCase):
         self.assertIsNone(fw["fetch_fear_greed_index"]())
         self.assertEqual(fw["matrixportal"].network.requests.get.call_count, 1)
         cmc_resp.close.assert_called_once()
+
+
+class AllTimeHighTests(unittest.TestCase):
+    def setUp(self):
+        self.firmware = firmware_namespace()
+
+    @staticmethod
+    def _mock_response(status_code=200, payload=None):
+        resp = Mock(status_code=status_code)
+        resp.json.return_value = payload
+        return resp
+
+    def test_ath_fetch_falls_back_from_coingecko_to_coinpaprika(self):
+        fw = self.firmware
+        cg_fail = self._mock_response(429, {})
+        cp_ok = self._mock_response(200, {"quotes": {"USD": {"ath_price": 131500.4}}})
+        fw["matrixportal"].network.requests.get.side_effect = [cg_fail, cp_ok]
+        fw["update_btc_ath"](10)
+        self.assertEqual(fw["btc_ath_usd"], 131500)
+        cg_fail.close.assert_called_once()
+        cp_ok.close.assert_called_once()
+
+    def test_ath_price_formatting_across_6_7_and_8_figures(self):
+        fw = self.firmware
+        # 6 figures: airy Arial-Bold-12, no dollar sign, no commas
+        text6, font6, tight6 = fw["_format_ath_price"](127450)
+        self.assertEqual(text6, "127450")
+        self.assertIs(font6, fw["ath_price_font"])
+        self.assertFalse(tight6)
+
+        # 7 figures: tight Arial-Bold-12, still fits in 64px without commas
+        text7, font7, tight7 = fw["_format_ath_price"](1250000)
+        self.assertEqual(text7, "1250000")
+        self.assertIs(font7, fw["ath_price_font"])
+        self.assertTrue(tight7)
+
+        # 8 figures: compact M notation in Arial-Bold-12
+        text8, font8, _ = fw["_format_ath_price"](12500000)
+        self.assertEqual(text8, "12.50M")
+        self.assertIs(font8, fw["ath_price_font"])
+
+        for sample in (127450, 1250000, 12500000):
+            fw["render_ath_screen"](sample)
+            self.assertTrue(fw["network_stats_bitmap"].pixels)
+
+    def test_ath_trigger_interrupt_and_anti_spam_hysteresis(self):
+        fw = self.firmware
+        fw["btc_ath_usd"] = 126080
+        fw["record_chart_price"](126000, 0)
+
+        # Price below ATH does not trigger
+        fw["record_btc_ath_price"](126000, 10)
+        self.assertIsNone(fw["_active_ath_price"](10))
+        self.assertFalse(fw["ath_pending_interrupt"])
+
+        # First breakout immediately triggers interrupt
+        fw["record_btc_ath_price"](127000, 20)
+        self.assertEqual(fw["_active_ath_price"](20), 127000)
+        self.assertTrue(fw["ath_pending_interrupt"])
+        fw["time"].monotonic = lambda: 20
+        fw["update_display_mode"](20)
+        self.assertEqual(fw["display_mode"], "all time high")
+        self.assertFalse(fw["ath_pending_interrupt"])
+
+        # Tiny tick (+$100, < 0.5%) inside cooldown updates displayed record without re-interrupting
+        fw["record_btc_ath_price"](127100, 50)
+        self.assertEqual(fw["_active_ath_price"](50), 127100)
+        self.assertFalse(fw["ath_pending_interrupt"])
+
+        # Meaningful jump (>= +0.5% above last interrupt 127000 -> >= 127635) re-interrupts immediately
+        fw["record_btc_ath_price"](128000, 60)
+        self.assertTrue(fw["ath_pending_interrupt"])
+
+        # Preview override works independently of live price
+        fw["ath_celebration_price"] = None
+        fw["ATH_PREVIEW_PRICE"] = 135000
+        self.assertEqual(fw["_active_ath_price"](100), 135000)
 
 
 if __name__ == "__main__":
