@@ -73,9 +73,14 @@ FUNCTIONS = {
     "fetch_chart_history", "maybe_backfill_chart_history",
     "_format_fgi_title_label", "_parse_displayed_price_float",
     "reconcile_ticker_message",
+    "_is_us_dst", "_set_transit_label", "_is_bus_line", "_get_shape_bitmap",
+    "_get_shape_type", "_get_shape_color", "_subway_line_has_data",
+    "_active_transit_lines", "subway_fetch_arrivals",
+    "update_transit_arrivals", "update_transit_clock", "render_transit_line",
 }
 STATE_NAMES = {
     "GLOBAL_DIM_LEVEL", "active_dim_level", "last_night_dim_check",
+    "AUTO_US_DST",
     "PRICE_TEXT_INDEX", "BLOCKHEIGHT_TEXT_INDEX", "MOSCOW_TEXT_INDEX",
     "STATUS_PIXEL_INDEX", "TICKER_TEXT_INDEX", "TIME_TEXT_INDEX",
     "PRICE_COLOR", "BLOCKHEIGHT_COLOR", "MOSCOW_COLOR",
@@ -108,11 +113,20 @@ STATE_NAMES = {
     "network_stats_visible", "network_stats_render_key",
     "network_stats_bitmap", "network_stats_palette", "network_stats_grid",
     "local_chart_history_url", "api_chart_history_url", "device_id", "device_api_key",
+    "transit_failure_count", "last_transit_fetch", "last_line_cycle",
+    "last_transit_clock_update", "subway_arrivals_s", "transit_active_lines",
+    "transit_line_step", "transit_visible", "transit_group",
+    "subway_circle_ref", "_subway_circle_bmp", "_subway_circle_pal",
+    "_subway_current_shape", "_subway_lines_str", "_transit_line_types",
+    "transit_bold_font", "transit_bold_label", "transit_time_label",
+    "transit_clock_label", "transit_clock_text", "transit_label_anchor",
 }
 
 
 class Bitmap:
-    def __init__(self):
+    def __init__(self, width=64, height=32):
+        self.width = width
+        self.height = height
         self.pixels = {}
         self.clear_count = 0
 
@@ -122,7 +136,7 @@ class Bitmap:
 
     def __setitem__(self, position, color):
         column, row = position
-        if not (0 <= column < 64 and 0 <= row < 32):
+        if not (0 <= column < self.width and 0 <= row < self.height):
             raise AssertionError(f"pixel outside display: {position}")
         self.pixels[position] = color
 
@@ -163,6 +177,7 @@ def firmware_namespace(mock_fear_greed_fetch=True):
                     "BTC_PRICE_HISTORY_", "BTC_HISTORICAL_",
                     "SUPPLY_", "SATS_USD_",
                     "OBITUARY_", "_OBITUARY_", "ZAP_",
+                    "HYBRID_", "SUBWAY_", "BUS_", "TRANSIT_",
                 ))
                 or name in STATE_NAMES
                 or name.startswith("price_chart_")
@@ -179,6 +194,7 @@ def firmware_namespace(mock_fear_greed_fetch=True):
             monotonic=lambda: 0,
             time=lambda: 1796437000,
             mktime=std_time.mktime,
+            localtime=std_time.localtime,
         ),
     }
     exec(compile(ast.Module(body=selected, type_ignores=[]), str(CODE_PATH), "exec"), namespace)
@@ -186,6 +202,10 @@ def firmware_namespace(mock_fear_greed_fetch=True):
     chart_grid = SimpleNamespace(hidden=True)
     gauge_grid = SimpleNamespace(hidden=True)
     stats_grid = SimpleNamespace(hidden=True)
+    transit_group = SimpleNamespace(hidden=True)
+    transit_bold_label = SimpleNamespace(text="", x=0, y=0, color=0xFFFFFF)
+    transit_time_label = SimpleNamespace(text="", x=0, y=0, color=0xFFFFFF)
+    transit_clock_label = SimpleNamespace(text="", x=0, y=0, color=0x6A0DAD)
     namespace.update(
         price_chart_bitmap=Bitmap(),
         price_chart_palette=[0] * 9,
@@ -198,12 +218,18 @@ def firmware_namespace(mock_fear_greed_fetch=True):
         price_chart_grid=chart_grid,
         fear_greed_grid=gauge_grid,
         network_stats_grid=stats_grid,
+        transit_group=transit_group,
+        _subway_circle_bmp=Bitmap(23, 21),
+        _subway_circle_pal=[0, 0xFFFFFF],
+        transit_bold_label=transit_bold_label,
+        transit_time_label=transit_time_label,
+        transit_clock_label=transit_clock_label,
         fear_greed_value=13,
         get_local_time_struct=Mock(
             return_value=SimpleNamespace(tm_year=2026, tm_mon=6, tm_mday=15, tm_hour=14, tm_min=0)
         ),
         matrixportal=SimpleNamespace(
-            display=SimpleNamespace(root_group=[dashboard, chart_grid, gauge_grid, stats_grid]),
+            display=SimpleNamespace(root_group=[dashboard, chart_grid, gauge_grid, stats_grid, transit_group]),
             set_text=Mock(),
             set_text_color=Mock(),
             network=SimpleNamespace(requests=SimpleNamespace(post=Mock(), get=Mock())),
@@ -946,8 +972,9 @@ class NetworkStatsAndNightDimTests(unittest.TestCase):
         self.assertFalse(is_night(15, 10, 15))
         self.assertFalse(is_night(12, 12, 12))
 
-        # Off by default
-        self.assertFalse(fw["NIGHT_DIM_ENABLED"])
+        # Enabled by default on personal hybrid device; disabling restores full brightness
+        self.assertTrue(fw["NIGHT_DIM_ENABLED"])
+        fw["NIGHT_DIM_ENABLED"] = False
         self.assertEqual(fw["get_target_dim_level"](local_hour=2), fw["GLOBAL_DIM_LEVEL"])
 
         # Enable night dimming and enter night hour (02:00)
@@ -967,6 +994,14 @@ class NetworkStatsAndNightDimTests(unittest.TestCase):
         self.assertEqual(
             fw["fear_greed_palette"][fw["GAUGE_WHITE_INDEX"]],
             fw["dim_color"](0xFFFFFF, fw["NIGHT_DIM_LEVEL"]),
+        )
+        self.assertEqual(
+            fw["transit_bold_label"].color,
+            fw["dim_color"](0xFFFFFF, fw["NIGHT_DIM_LEVEL"]),
+        )
+        self.assertEqual(
+            fw["transit_clock_label"].color,
+            fw["dim_color"](fw["TRANSIT_CLOCK_COLOR"], fw["NIGHT_DIM_LEVEL"]),
         )
 
         # Throttled until NIGHT_DIM_CHECK_INTERVAL unless force=True
@@ -2874,6 +2909,140 @@ class NostrZapNotifierTests(unittest.TestCase):
         fw["ZAP_PREVIEW_ALERT"] = (2100, "CHESTER", "GM")
         fw["update_display_mode"](20)
         self.assertEqual(fw["display_mode"], "zap alert")
+
+
+class HybridTransitTests(unittest.TestCase):
+    def setUp(self):
+        self.firmware = firmware_namespace()
+
+    def test_transit_joins_rotation_after_feature_screens_and_cycles_lines(self):
+        fw = self.firmware
+        fw["SUBWAY_LINES"] = ["A", "C", "M4"]
+        fw["_transit_line_types"] = {"A": "subway", "C": "subway", "M4": "bus"}
+        fw["subway_arrivals_s"] = [
+            {"line": "A", "type": "subway", "mins": [3, 9]},
+            {"line": "C", "type": "subway", "mins": []},
+            {"line": "M4", "type": "bus", "mins": [5]},
+        ]
+        # Isolate fear & greed -> transit -> dashboard cycle
+        fw["conf_display_chart_enabled"] = False
+        fw["HALVING_ENABLED"] = False
+        fw["MEMPOOL_ENABLED"] = False
+        fw["DIFFICULTY_ENABLED"] = False
+        fw["BTC_HISTORY_ENABLED"] = False
+        fw["BLOCK_1M_ENABLED"] = False
+        fw["HASHRATE_ENABLED"] = False
+        fw["LIGHTNING_ENABLED"] = False
+        fw["US_DEBT_ENABLED"] = False
+        fw["BTC_GOLD_ENABLED"] = False
+        fw["BTC_PRICE_HISTORY_ENABLED"] = False
+        fw["BTC_GOLD_HISTORY_ENABLED"] = False
+        fw["SUPPLY_ENABLED"] = False
+        fw["SATS_USD_ENABLED"] = False
+        fw["ZAP_ENABLED"] = False
+
+        # dashboard (160s) -> fear & greed (20s) -> transit (A 10s, M4 10s; C skipped) -> dashboard
+        fw["update_display_mode"](160)
+        self.assertEqual(fw["display_mode"], "fear & greed")
+        self.assertTrue(fw["transit_group"].hidden)
+
+        fw["update_display_mode"](180)
+        self.assertEqual(fw["display_mode"], "transit")
+        self.assertFalse(fw["transit_group"].hidden)
+        self.assertEqual(fw["transit_active_lines"], ["A", "M4"])
+        self.assertEqual(fw["transit_bold_label"].text, "A")
+        self.assertEqual(fw["transit_time_label"].text, "3,9m")
+        self.assertEqual(fw["transit_clock_label"].text, "2:00")
+
+        fw["update_display_mode"](190)
+        self.assertEqual(fw["display_mode"], "transit")
+        self.assertEqual(fw["transit_bold_label"].text, "4")
+        self.assertEqual(fw["transit_time_label"].text, "5m")
+
+        fw["update_display_mode"](200)
+        self.assertEqual(fw["display_mode"], "dashboard")
+        self.assertTrue(fw["transit_group"].hidden)
+
+    def test_skips_transit_when_no_lines_have_data(self):
+        fw = self.firmware
+        fw["SUBWAY_LINES"] = ["A"]
+        fw["subway_arrivals_s"] = [{"line": "A", "type": "subway", "mins": []}]
+        fw["conf_display_chart_enabled"] = False
+        fw["HALVING_ENABLED"] = False
+        fw["MEMPOOL_ENABLED"] = False
+        fw["DIFFICULTY_ENABLED"] = False
+        fw["BTC_HISTORY_ENABLED"] = False
+        fw["BLOCK_1M_ENABLED"] = False
+        fw["HASHRATE_ENABLED"] = False
+        fw["LIGHTNING_ENABLED"] = False
+        fw["US_DEBT_ENABLED"] = False
+        fw["BTC_GOLD_ENABLED"] = False
+        fw["BTC_PRICE_HISTORY_ENABLED"] = False
+        fw["BTC_GOLD_HISTORY_ENABLED"] = False
+        fw["SUPPLY_ENABLED"] = False
+        fw["SATS_USD_ENABLED"] = False
+        fw["ZAP_ENABLED"] = False
+
+        fw["update_display_mode"](160)
+        self.assertEqual(fw["display_mode"], "fear & greed")
+        fw["update_display_mode"](180)
+        self.assertEqual(fw["display_mode"], "dashboard")
+        self.assertTrue(fw["transit_group"].hidden)
+
+    def test_urgent_zap_alert_interrupts_transit_cleanly(self):
+        fw = self.firmware
+        fw["SUBWAY_LINES"] = ["1"]
+        fw["subway_arrivals_s"] = [{"line": "1", "type": "subway", "mins": [2, 8]}]
+        fw["display_mode"] = "transit"
+        fw["transit_visible"] = True
+        fw["transit_active_lines"] = ["1"]
+        fw["transit_group"].hidden = False
+
+        fw["zap_pending_alerts"].append((2100, "SATOSHI", "NICE"))
+        fw["update_display_mode"](50)
+        self.assertEqual(fw["display_mode"], "zap alert")
+        self.assertTrue(fw["transit_group"].hidden)
+        self.assertFalse(fw["network_stats_grid"].hidden)
+
+    def test_transit_fetch_preserves_cache_on_outage(self):
+        fw = self.firmware
+        fw["SUBWAY_PROXY_BASE"] = "https://transit.example/arrivals"
+        fw["SUBWAY_LINES"] = ["1", "M5"]
+        cached = [{"line": "1", "type": "subway", "mins": [4, 11]}]
+        fw["subway_arrivals_s"] = list(cached)
+
+        fw["matrixportal"].network.requests.get.side_effect = OSError("timeout")
+        self.assertFalse(fw["subway_fetch_arrivals"]())
+        self.assertEqual(fw["subway_arrivals_s"], cached)
+        self.assertEqual(fw["transit_failure_count"], 1)
+
+        resp = Mock(status_code=200)
+        resp.json.return_value = {
+            "arrivals": [{"line": "M5", "type": "bus", "mins": [2, 7]}]
+        }
+        fw["matrixportal"].network.requests.get.side_effect = None
+        fw["matrixportal"].network.requests.get.return_value = resp
+        self.assertTrue(fw["subway_fetch_arrivals"]())
+        self.assertEqual(fw["transit_failure_count"], 0)
+        self.assertEqual(fw["_transit_line_types"]["M5"], "bus")
+        resp.close.assert_called_once_with()
+
+    def test_filled_badge_default_and_outline_alternate(self):
+        fw = self.firmware
+        self.assertFalse(fw["TRANSIT_OUTLINE_SHAPES"])
+        self.assertEqual(fw["_get_shape_bitmap"]("1"), fw["SUBWAY_CIRCLE_FILLED_BMP"])
+        fw["TRANSIT_OUTLINE_SHAPES"] = True
+        self.assertEqual(fw["_get_shape_bitmap"]("1"), fw["SUBWAY_CIRCLE_OUTLINE_BMP"])
+        fw["_transit_line_types"]["M5"] = "bus"
+        self.assertEqual(fw["_get_shape_bitmap"]("M5"), fw["BUS_SQUARE_OUTLINE_BMP"])
+
+    def test_us_dst_detection(self):
+        fw = self.firmware
+        # Standard time (Jan 15) vs Daylight time (Jul 15) for EST (-5)
+        winter = std_time.struct_time((2026, 1, 15, 18, 0, 0, 3, 15, 0))
+        summer = std_time.struct_time((2026, 7, 15, 18, 0, 0, 2, 196, 0))
+        self.assertFalse(fw["_is_us_dst"](winter, -5))
+        self.assertTrue(fw["_is_us_dst"](summer, -5))
 
 
 if __name__ == "__main__":
